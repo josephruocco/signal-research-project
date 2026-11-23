@@ -13,10 +13,12 @@ import {
   Paragraph,
   Table,
   TableCell,
+  TableLayoutType,
   TableRow,
   TextRun,
   WidthType,
   ShadingType,
+  VerticalAlign,
 } from "docx";
 
 const root = process.cwd();
@@ -93,9 +95,13 @@ function image(filename, width, height, caption) {
 }
 
 function table(headers, rows, widths) {
+  const tableWidth = 10440;
+  const columnWidths = widths.map((value) => Math.round((tableWidth * value) / 100));
+  columnWidths[columnWidths.length - 1] += tableWidth - columnWidths.reduce((sum, value) => sum + value, 0);
   const border = { style: BorderStyle.SINGLE, size: 3, color: "B7C3D0" };
   const makeCell = (value, index, header = false) => new TableCell({
-    width: { size: widths[index], type: WidthType.PERCENTAGE },
+    width: { size: columnWidths[index], type: WidthType.DXA },
+    verticalAlign: VerticalAlign.CENTER,
     borders: { top: border, bottom: border, left: border, right: border },
     shading: { fill: header ? "D9E2F3" : "FFFFFF", type: ShadingType.CLEAR },
     margins: { top: 90, bottom: 90, left: 100, right: 100 },
@@ -106,8 +112,9 @@ function table(headers, rows, widths) {
       new TableRow({ children: headers.map((value, i) => makeCell(value, i, true)), tableHeader: true }),
       ...rows.map((row) => new TableRow({ children: row.map((value, i) => makeCell(value, i)) })),
     ],
-    width: { size: 100, type: WidthType.PERCENTAGE },
-    columnWidths: widths,
+    width: { size: tableWidth, type: WidthType.DXA },
+    layout: TableLayoutType.FIXED,
+    columnWidths,
   });
 }
 
