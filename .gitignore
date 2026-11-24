@@ -4,3 +4,6 @@ __pycache__/
 node_modules/
 tmp/
 data/
+output/
+local_deliverables/
+.chart-data-*/
