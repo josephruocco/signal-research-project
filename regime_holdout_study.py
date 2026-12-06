@@ -76,17 +76,17 @@ def data(args,tag,s): return pd.read_parquet(args.data/f'{tag}_{s}.parquet').sor
 def generate(args,stage):
     records=[]; state_rows=[]
     for s in PRIMARY:
-        spot=data(args,'spot',s)
+        spot=data(args,args.development,s)
         if stage=='validate':
             windows=[]
             for m in pd.date_range('2025-01-01','2025-11-01',freq='MS',tz='UTC'):
                 start=max(m,pd.Timestamp('2025-01-02',tz='UTC')); end=min(m+pd.offsets.MonthBegin(),pd.Timestamp('2025-11-29',tz='UTC'))
-                train=spot.loc[(spot.index>=m-pd.DateOffset(months=12))&(spot.index<start-pd.Timedelta(hours=24))]
+                train=spot.loc[(spot.index>=m-pd.DateOffset(months=args.lookback_months))&(spot.index<start-pd.Timedelta(hours=24))]
                 gap=spot.loc[(spot.index>train.index[-1])&(spot.index<start)]; test=spot.loc[(spot.index>=start)&(spot.index<end)]
                 windows.append((train,gap,test))
         else:
             future=data(args,'futures',s); cutoff=pd.Timestamp('2025-11-29',tz='UTC')
-            train=spot.loc[(spot.index>=cutoff-pd.DateOffset(months=12))&(spot.index<cutoff-pd.Timedelta(hours=24))]
+            train=spot.loc[(spot.index>=cutoff-pd.DateOffset(months=args.lookback_months))&(spot.index<cutoff-pd.Timedelta(hours=24))]
             # Reset the filter at the market boundary and reserve its first
             # available week for warm-up, without refitting model parameters.
             windows=[(train,spot.iloc[:0],future)]
@@ -141,18 +141,26 @@ def main(args):
             best=eligible.sort_values(['sharpe','net_return'],ascending=False).iloc[0]
             selected[name]=[float(best.threshold),float(best.exit_threshold),int(best.interval),float(best.target_vol)]
         pd.DataFrame(grid).to_csv(args.out/'validation_grid.csv',index=False)
-        frozen.write_text(json.dumps(selected,indent=2)); print('FROZEN',json.dumps(selected),flush=True)
+        frozen.write_text(json.dumps(selected,indent=2)); (args.out/'design.json').write_text(json.dumps({'development':args.development,'lookback_months':args.lookback_months,'validation_cost_bps':COST*10000,'holdout_reanalysis':args.development=='futures_dev'},indent=2)); print('FROZEN',json.dumps(selected),flush=True)
     else:
         if not frozen.exists(): raise RuntimeError('Run validation before the holdout')
+        design=json.loads((args.out/'design.json').read_text())
+        if design['development']!=args.development or design['lookback_months']!=args.lookback_months: raise RuntimeError('Test design differs from frozen validation design')
         selected=json.loads(frozen.read_text()); r=generate(args,'test')
-    rows=[]; daily={}
+    rows=[]; daily={}; sensitivity=[]
     for name in MODELS+['hold']:
         variants=[('optimized',selected[name]),('default',[.2,.2,1,1.])] if name!='hold' else [('benchmark',[0,0,1,1.])]
         for label,settings in variants:
             for spread in ([False,True] if args.stage=='test' else [False]):
                 m,q=compute(r,name,settings,spread); rows.append(dict(model=name,rule=label,cost='observed_spread' if spread else 'fixed_5.5bps',**m))
                 if not spread: daily[f'{name}_{label}']=q.net.resample('D').sum()
+                if not spread and label=='optimized':
+                    for bps in [0.,5.5,10.,15.]:
+                        net=q.gross-bps/10000*q.turnover
+                        eq=np.exp(np.r_[0,net.cumsum()])
+                        sensitivity.append(dict(model=name,cost_bps=bps,net_return=eq[-1]-1,sharpe=net.mean()/net.std()*np.sqrt(HOURS),max_drawdown=(eq/np.maximum.accumulate(eq)-1).min()))
     table=pd.DataFrame(rows); table.to_csv(args.out/f'{args.stage}_comparison.csv',index=False); pd.DataFrame(daily).to_csv(args.out/f'{args.stage}_daily.csv')
+    pd.DataFrame(sensitivity).to_csv(args.out/f'{args.stage}_cost_sensitivity.csv',index=False)
     actual=np.where(r.next_trend24<-.01,0,np.where(r.next_trend24>.01,2,1)); score=[]
     for name in MODELS:
         p=r[[f'{name}_{k}' for k in ['bear','neutral','bull']]].to_numpy()
@@ -162,4 +170,4 @@ def main(args):
 
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--stage',choices=['validate','test'],required=True); p.add_argument('--data',type=Path,default=Path('output/regime_holdout_data')); p.add_argument('--out',type=Path,default=Path('output/regime_holdout')); main(p.parse_args())
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--stage',choices=['validate','test'],required=True); p.add_argument('--data',type=Path,default=Path('output/regime_holdout_data')); p.add_argument('--out',type=Path,default=Path('output/regime_holdout')); p.add_argument('--development',choices=['spot','futures_dev'],default='spot'); p.add_argument('--lookback-months',type=int,default=12); main(p.parse_args())

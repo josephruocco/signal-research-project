@@ -45,11 +45,30 @@ def read_futures(archive):
     return {s:merge(v) for s,v in trades.items()},{s:merge(v) for s,v in quotes.items()}
 
 
+def read_futures_directory(root):
+    """Read the original course archive already extracted to disk."""
+    trades={}; quotes={}
+    for s in SYMBOLS:
+        parts=[]
+        for path in sorted((root/'trade_1min').glob(f'*/{s}.*.csv.gz')):
+            f=pd.read_csv(path,usecols=['ts_end','close_price'])
+            f.index=pd.to_datetime(f.pop('ts_end'),unit='ms',utc=True)
+            parts.append(f.close_price.rename(s))
+        v=pd.concat(parts).sort_index(); trades[s]=v[~v.index.duplicated(keep='last')]
+        if s in PRIMARY:
+            parts=[]
+            for path in sorted((root/'level1_1min').glob(f'*/{s}.*.csv.gz')):
+                f=pd.read_csv(path,usecols=['ts_end','close_bid','close_ask'])
+                f.index=pd.to_datetime(f.pop('ts_end'),unit='ms',utc=True); parts.append(f)
+            v=pd.concat(parts).sort_index(); quotes[s]=v[~v.index.duplicated(keep='last')]
+    return trades,quotes
+
+
 def features(prices, quotes=None):
     # Hourly decision timestamps. Five-minute aggregation is right-labeled.
     five=pd.DataFrame({s:np.log(v.resample('5min',label='right',closed='right').last()).diff() for s,v in prices.items()})
     cors=[five[a].rolling(288,min_periods=260).corr(five[b]) for i,a in enumerate(SYMBOLS) for b in SYMBOLS[i+1:]]
-    market=pd.concat(cors,axis=1).mean(1).resample('1h',label='right',closed='right').last()
+    market=pd.concat(cors,axis=1).mean(axis=1).resample('1h',label='right',closed='right').last()
     result={}
     for s in PRIMARY:
         px=np.log(prices[s]).asfreq('1min'); r=px.diff()
@@ -83,8 +102,10 @@ def features(prices, quotes=None):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--spot',type=Path,default=Path('data/binance_public')); p.add_argument('--archive',type=Path); p.add_argument('--out',type=Path,default=Path('output/regime_holdout_data')); a=p.parse_args(); a.out.mkdir(parents=True,exist_ok=True)
-    if a.archive:
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--spot',type=Path,default=Path('data/binance_public')); p.add_argument('--archive',type=Path); p.add_argument('--futures-directory',type=Path); p.add_argument('--out',type=Path,default=Path('output/regime_holdout_data')); a=p.parse_args(); a.out.mkdir(parents=True,exist_ok=True)
+    if a.futures_directory:
+        prices,quotes=read_futures_directory(a.futures_directory); frames=features(prices,quotes); tag='futures_dev'
+    elif a.archive:
         prices,quotes=read_futures(a.archive); frames=features(prices,quotes); tag='futures'
     else:
         frames=features(read_spot(a.spot)); tag='spot'
